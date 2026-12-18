@@ -1,0 +1,60 @@
+name: Sync upstream WARP.yaml
+
+on:
+  schedule:
+    # 每天北京时间 09:00 检查上游（cron 使用 UTC）
+    - cron: '0 1 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          ref: main
+          fetch-depth: 1
+
+      # wrangler.toml 里的 KV id 属于本 Cloudflare 账号，.github 存放本同步工作流，两者不跟随上游
+      - name: Sync upstream and keep local config
+        shell: bash
+        env:
+          UPSTREAM_REPO: https://github.com/CMToolbox/WARP.yaml.git
+          UPSTREAM_BRANCH: main
+          TARGET_BRANCH: main
+        run: |
+          set -euo pipefail
+          git remote add upstream "$UPSTREAM_REPO" 2>/dev/null || true
+          git fetch --no-tags --depth=1 upstream "$UPSTREAM_BRANCH"
+          UPSTREAM_SHA=$(git rev-parse FETCH_HEAD)
+          echo "upstream ${UPSTREAM_BRANCH}: ${UPSTREAM_SHA}"
+
+          cp wrangler.toml "$RUNNER_TEMP/wrangler.toml.local"
+          rm -rf "$RUNNER_TEMP/github.local"
+          cp -a .github "$RUNNER_TEMP/github.local"
+
+          git read-tree --reset -u FETCH_HEAD
+
+          cp "$RUNNER_TEMP/wrangler.toml.local" wrangler.toml
+          rm -rf .github
+          cp -a "$RUNNER_TEMP/github.local" .github
+          git add -A
+
+          if git diff --cached --quiet; then
+            echo "已与上游一致（已保留 wrangler.toml 与 .github），无需提交"
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "chore: sync upstream WARP.yaml@${UPSTREAM_SHA:0:7}" \
+            -m "同步上游 CMToolbox/WARP.yaml，保留本仓库 wrangler.toml 中的 KV 绑定与 .github 工作流"
+          git push origin "HEAD:${TARGET_BRANCH}"
